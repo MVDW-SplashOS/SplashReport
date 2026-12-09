@@ -1,0 +1,23 @@
+[Unit]
+Description=Send SplashOS problem reports
+Documentation=https://github.com/MVDW-SplashOS/SplashReport
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/usr/bin/splash-report
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/splash-report run
+# root: the journal, other users' crashes and (through splash-update) the
+# boot manager's update result; everything else is locked down
+StateDirectory=splashos/report
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/splashos/report /run
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+Nice=10
+IOSchedulingClass=idle

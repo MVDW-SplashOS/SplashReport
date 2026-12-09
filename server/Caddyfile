@@ -1,0 +1,12 @@
+{$DIAG_HOST} {
+	encode gzip
+	request_body {
+		max_size 1MB
+	}
+	# Caddy replaces X-Forwarded-For with the real address (it trusts no
+	# proxy in front of it), which the app's rate limit uses
+	reverse_proxy diagnostics:8080
+	log {
+		output discard
+	}
+}

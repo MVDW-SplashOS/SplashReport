@@ -1,0 +1,39 @@
+# SplashOS diagnostics at https://diagnostics.splashos.com
+#
+#   cp .env.example .env    # set DIAG_PASSWORD
+#   docker compose up -d
+#
+# Point the DNS name diagnostics.splashos.com at this host (ports 80 and
+# 443 open); Caddy gets and renews its certificate. Only Caddy is
+# published: the app is reachable through it alone.
+services:
+  diagnostics:
+    build: ./diagnostics
+    restart: unless-stopped
+    environment:
+      DIAG_PASSWORD: ${DIAG_PASSWORD:-}
+      DIAG_PER_HOUR: ${DIAG_PER_HOUR:-60}
+      DIAG_KEEP_DAYS: ${DIAG_KEEP_DAYS:-180}
+    volumes:
+      - diagnostics-data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DIAG_HOST: ${DIAG_HOST:-diagnostics.splashos.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - diagnostics
+
+volumes:
+  diagnostics-data:
+  caddy-data:
+  caddy-config:

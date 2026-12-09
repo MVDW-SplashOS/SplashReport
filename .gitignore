@@ -1,0 +1,6 @@
+target/
+vendor/
+.cargo-home/
+.cargo/
+*.profraw
+.env

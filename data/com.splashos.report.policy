@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>SplashOS</vendor>
+  <vendor_url>https://splashos.com</vendor_url>
+  <action id="com.splashos.report.configure">
+    <description>Turn problem reporting on or off</description>
+    <message>Authentication is required to change problem reporting</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/splash-report</annotate>
+  </action>
+</policyconfig>

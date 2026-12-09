@@ -1,0 +1,22 @@
+[package]
+name = "splash-report"
+version = "0.1.0"
+edition = "2021"
+description = "SplashOS problem reporting: crashes, failed services, kernel and update errors, redacted and sent to the developers"
+license = "GPL-2.0-or-later"
+
+[lib]
+name = "splash_report"
+path = "src/lib.rs"
+
+[[bin]]
+name = "splash-report"
+path = "src/bin/splash-report.rs"
+
+[dependencies]
+serde_json = "1.0.154"
+libc = "0.2.191"
+
+[profile.release]
+lto = true
+strip = true
