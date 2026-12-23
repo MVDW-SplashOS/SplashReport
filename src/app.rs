@@ -97,13 +97,21 @@ fn module(line: &str) -> Option<&str> {
     (path.starts_with('/') && rest.contains("+0x")).then(|| path.rsplit('/').next().unwrap_or(path))
 }
 
+/// The first module of a stack trace that is not the C library: most crashes
+/// end there, and that says nothing about them.
+fn culprit(trace: &str) -> Option<&str> {
+    let modules: Vec<&str> = trace.lines().filter_map(module).collect();
+    let system = |m: &str| ["libc.", "libgcc_s.", "libstdc++.", "ld-linux"].iter().any(|s| m.starts_with(s));
+    modules.iter().find(|m| !system(m)).or(modules.first()).copied()
+}
+
 /// The crash: what the program left in its file, else what systemd-coredump
 /// knows, where there is one.
 pub fn problem(sys: &dyn Sys, app: &App, signal: i32, pid: u32, left: &str) -> Problem {
     let mut title = format!("{} crashed ({})", app.name, signal_name(signal.into()));
     if let Some(reason) = left.lines().find_map(|l| l.strip_prefix("reason: ")) {
         title = format!("{title}: {reason}");
-    } else if let Some(module) = left.lines().find_map(module) {
+    } else if let Some(module) = culprit(left) {
         title = format!("{title} in {module}");
     }
     let detail = if left.trim().is_empty() && sys.which("coredumpctl") {

@@ -30,6 +30,9 @@ fn the_problem() {
     let trace = "signal\n/opt/surf/libcef.so(+0x12ab) [0x7f00]\n/lib/libc.so.6(+0x1) [0x7f01]\n";
     assert_eq!(title(trace, 11), "Surf crashed (SIGSEGV) in libcef.so");
     assert_eq!(title(&format!("reason: panicked at a.rs:1:2\n{trace}"), 6), "Surf crashed (SIGABRT): panicked at a.rs:1:2");
+    let deep = "/lib/libc.so.6(abort+0x1) [0x1]\n/usr/lib/libgtk-4.so.1(+0x2) [0x2]\n";
+    assert_eq!(title(deep, 6), "Surf crashed (SIGABRT) in libgtk-4.so.1");
+    assert_eq!(title("/lib/libc.so.6(abort+0x1) [0x1]\n", 6), "Surf crashed (SIGABRT) in libc.so.6");
     assert_eq!(title("words (nothing)", 5), "Surf crashed (SIGTRAP)");
     assert!(!f.ran("coredumpctl"));
     f.command("coredumpctl").on("coredumpctl", Out::ok("from systemd"));
