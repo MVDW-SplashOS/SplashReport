@@ -4,3 +4,4 @@ vendor/
 .cargo/
 *.profraw
 .env
+__pycache__/

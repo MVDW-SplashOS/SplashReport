@@ -38,7 +38,7 @@ pub const APP_ID: &str = "8d2b6f0e4c3a4f1d9a7e5b2c1f0e6d3a";
 pub const DETAIL_MAX: usize = 48 * 1024;
 pub const REPORT_MAX: usize = 512 * 1024;
 pub const OUTBOX_MAX: usize = 20;
-pub const USAGE: &str = "usage: splash-report run | preview | status | enable | disable";
+pub const USAGE: &str = "usage: splash-report run | preview | status | enable | disable | app …";
 
 /// One thing that went wrong.
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +124,19 @@ pub fn private_words(sys: &dyn Sys) -> Vec<String> {
     let h = sys.run("hostname", &[]);
     if h.ok {
         w.push(h.stdout.trim().to_string());
+    }
+    // coredumpctl prints these: they are why the report has a hash instead
+    for id in ["/etc/machine-id", "/proc/sys/kernel/random/boot_id"] {
+        let id = sys.read(id).unwrap_or_default().trim().to_string();
+        w.push(id.replace('-', ""));
+        w.push(id);
+    }
+    // whose program it is (accounts that are not in /etc/passwd too)
+    for name in ["USER", "LOGNAME"] {
+        w.extend(sys.env(name));
+    }
+    if let Some(home) = sys.env("HOME") {
+        w.extend(home.trim_end_matches('/').rsplit('/').next().map(String::from));
     }
     // people: accounts from 1000 up, their names and real names
     for line in sys.read("/etc/passwd").unwrap_or_default().lines() {
@@ -214,8 +227,34 @@ fn redact_token(t: &str) -> Option<&'static str> {
     None
 }
 
+/// `text` with web and file addresses replaced: they say what someone was
+/// looking at.
+fn without_addresses(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let scheme = rest[..at].bytes().rev().take_while(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b)).count();
+        let after = &rest[at + 3..];
+        let end = after.find(|c: char| c.is_whitespace() || "\"<>`".contains(c)).unwrap_or(after.len());
+        if scheme == 0 || end == 0 {
+            out.push_str(&rest[..at + 3]);
+            rest = after;
+            continue;
+        }
+        out.push_str(&rest[..at - scheme]);
+        out.push_str("<url>");
+        // (what ends the sentence or closes the quote is not the address's)
+        let address = &after[..end];
+        out.push_str(&address[address.trim_end_matches(['.', ',', ';', ')', ']', '\'']).len()..]);
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `text` without anything that identifies the computer or its users.
 pub fn redact(text: &str, words: &[String]) -> String {
+    let text = without_addresses(text);
     let mut out = String::with_capacity(text.len());
     let mut token = String::new();
     let flush = |token: &mut String, out: &mut String| {
@@ -241,7 +280,6 @@ pub fn redact(text: &str, words: &[String]) -> String {
         }
     }
     flush(&mut token, &mut out);
-    let mut out = out;
     for w in words {
         out = replace_word(&out, w, "<private>");
     }
@@ -262,7 +300,7 @@ fn cap(mut s: String, max: usize) -> String {
 
 // ---- collection --------------------------------------------------------
 
-fn signal_name(sig: i64) -> String {
+pub fn signal_name(sig: i64) -> String {
     match sig {
         4 => "SIGILL".into(),
         6 => "SIGABRT".into(),
@@ -375,11 +413,22 @@ impl<'a> Reporter<'a> {
 
     /// The report sent for `problems`: JSON, redacted, within the limits.
     pub fn report(&self, problems: &[Problem]) -> Value {
+        let machine = self.sys.run("systemd-id128", &["machine-id", &format!("--app-specific={APP_ID}")]);
+        self.report_of(problems, machine.stdout.trim())
+    }
+
+    /// The same, about one program (`app.rs`) on the computer `machine`.
+    pub fn app_report(&self, problems: &[Problem], machine: &str, name: &str, version: &str) -> Value {
+        let mut report = self.report_of(problems, machine);
+        report["app"] = json!({"name": name, "version": version});
+        report
+    }
+
+    fn report_of(&self, problems: &[Problem], machine: &str) -> Value {
         let sys = self.sys;
         let words = private_words(sys);
         let osr = sys.read("/etc/os-release").or_else(|| sys.read("/usr/lib/os-release")).unwrap_or_default();
         let field = |k: &str| os_release(&osr, k).unwrap_or_default();
-        let machine = sys.run("systemd-id128", &["machine-id", &format!("--app-specific={APP_ID}")]);
         let cpu = sys
             .read("/proc/cpuinfo")
             .unwrap_or_default()
@@ -404,7 +453,7 @@ impl<'a> Reporter<'a> {
             .collect();
         json!({
             "schema": 1,
-            "machine": machine.stdout.trim(),
+            "machine": machine,
             "os": {
                 "name": field("PRETTY_NAME"),
                 "version_id": field("VERSION_ID"),
@@ -430,16 +479,61 @@ impl<'a> Reporter<'a> {
         }
         let state = self.state();
         let (problems, mut next) = self.collect(&state, update);
-        let outbox = self.outbox();
-        std::fs::create_dir_all(&outbox).map_err(|e| format!("{}: {e}", outbox.display()))?;
         if !problems.is_empty() {
-            let name = format!("{}-{}.json", self.now_us(), std::process::id());
-            let body = serde_json::to_string(&self.report(&problems)).unwrap_or_default();
-            std::fs::write(outbox.join(name), body).map_err(|e| format!("could not queue the report: {e}"))?;
+            self.queue(&self.report(&problems))?;
         }
         // the state moves on even when sending fails: the reports wait in the outbox
         self.save(&next).map_err(|e| format!("could not save the report state: {e}"))?;
-        let mut waiting: Vec<PathBuf> = std::fs::read_dir(&outbox).map_err(|e| e.to_string())?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        let sent = self.send(&settings.url)?;
+        if sent > 0 {
+            next.sent += sent as u64;
+            next.last_sent = self.sys.run("date", &["-u", "+%Y-%m-%d %H:%M UTC"]).stdout.trim().to_string();
+            self.save(&next).map_err(|e| format!("could not save the report state: {e}"))?;
+        }
+        Ok(sent)
+    }
+
+    /// Puts a report with those waiting to be sent.
+    pub fn queue(&self, report: &Value) -> Result<(), String> {
+        let outbox = self.outbox();
+        std::fs::create_dir_all(&outbox).map_err(|e| format!("{}: {e}", outbox.display()))?;
+        let name = format!("{}-{}.json", self.now_us(), std::process::id());
+        let body = serde_json::to_string(report).unwrap_or_default();
+        std::fs::write(outbox.join(name), body).map_err(|e| format!("could not queue the report: {e}"))
+    }
+
+    /// The HTTP status of the answer to `file`, sent with curl or else wget
+    /// (not every distribution has both); 0: there was none.
+    fn post(&self, file: &Path, url: &str) -> u16 {
+        let sys = self.sys;
+        if !sys.which("curl") && sys.which("wget") {
+            let out = sys.run(
+                "wget",
+                &[
+                    "-q", "-S", "-O", "/dev/null", "--timeout=60", "--tries=1", "--user-agent=splash-report/1",
+                    "--header=Content-Type: application/json", &format!("--post-file={}", file.display()), url,
+                ],
+            );
+            // the last answer's status line, among its headers on stderr
+            let status = out.stderr.lines().rev().find_map(|l| l.trim().strip_prefix("HTTP/")?.split(' ').nth(1));
+            return status.and_then(|s| s.parse().ok()).unwrap_or(0);
+        }
+        let data = format!("@{}", file.display());
+        let out = sys.run(
+            "curl",
+            &[
+                "-sS", "--max-time", "60", "-o", "/dev/null", "-w", "%{http_code}",
+                "-H", "Content-Type: application/json", "-H", "User-Agent: splash-report/1",
+                "--data-binary", &data, url,
+            ],
+        );
+        out.stdout.trim().parse().unwrap_or(0)
+    }
+
+    /// Sends everything waiting; returns how many were sent.
+    pub fn send(&self, url: &str) -> Result<usize, String> {
+        let Ok(files) = std::fs::read_dir(self.outbox()) else { return Ok(0) };
+        let mut waiting: Vec<PathBuf> = files.filter_map(|e| e.ok().map(|e| e.path())).collect();
         waiting.sort();
         // too many waiting (offline for long): the oldest go
         while waiting.len() > OUTBOX_MAX {
@@ -447,33 +541,18 @@ impl<'a> Reporter<'a> {
         }
         let mut sent = 0;
         for f in &waiting {
-            let data = format!("@{}", f.display());
-            let out = self.sys.run(
-                "curl",
-                &[
-                    "-sS", "--max-time", "60", "-o", "/dev/null", "-w", "%{http_code}",
-                    "-H", "Content-Type: application/json", "-H", "User-Agent: splash-report/1",
-                    "--data-binary", &data, &settings.url,
-                ],
-            );
-            let code: u16 = out.stdout.trim().parse().unwrap_or(0);
-            match code {
+            match self.post(f, url) {
                 200..=299 => {
                     let _ = std::fs::remove_file(f);
                     sent += 1;
                 }
                 // refused for good (not a valid report): sending it again won't help
-                400..=499 if code != 408 && code != 429 => {
+                code @ 400..=499 if code != 408 && code != 429 => {
                     let _ = std::fs::remove_file(f);
                 }
                 // offline, server down or busy: try again next time
                 _ => break,
             }
-        }
-        if sent > 0 {
-            next.sent += sent as u64;
-            next.last_sent = self.sys.run("date", &["-u", "+%Y-%m-%d %H:%M UTC"]).stdout.trim().to_string();
-            self.save(&next).map_err(|e| format!("could not save the report state: {e}"))?;
         }
         Ok(sent)
     }

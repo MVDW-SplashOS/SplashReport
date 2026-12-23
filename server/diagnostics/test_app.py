@@ -4,7 +4,9 @@ python3 -m unittest server/diagnostics/test_app.py"""
 import base64
 import json
 import os
+import sqlite3
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -53,6 +55,30 @@ class Server(unittest.TestCase):
                 return resp.status, resp.read().decode(), dict(resp.headers)
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(), dict(e.headers)
+
+    def test_a_program_outside_splashos(self):
+        r = report(("crash", "Surf crashed (SIGSEGV) in libcef.so", "a trace"), image="")
+        r["app"] = {"name": "Surf", "version": "<1.2>"}
+        self.assertEqual(self.req("/report", r)[0], 204)
+        text = self.req("/")[1]
+        self.assertIn("Surf &lt;1.2&gt;", text)
+        pid = text.split('href="/problem/')[1].split('"')[0]
+        self.assertEqual(self.req("/problem/" + pid)[1].count("Surf &lt;1.2&gt;"), 2, "its facts and its occurrence")
+        self.assertEqual(self.req("/report", {**r, "app": "Surf"})[0], 400)
+
+    def test_an_older_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "old.db")
+            old = sqlite3.connect(path)
+            old.executescript(app.SCHEMA.replace(",\n    app TEXT NOT NULL DEFAULT ''", ""))
+            old.execute("INSERT INTO report (id, received, machine, image_version, raw) VALUES (1, 1, 'm', 'old.1', x'')")
+            old.execute("INSERT INTO problem (report, kind, title, signature, detail) VALUES (1, 'crash', 't', 's', 'd')")
+            old.commit()
+            old.close()
+            for _ in range(2):
+                store = app.Store(path)
+                self.assertEqual(store.groups()[0][7], "old.1")
+                store.db.close()
 
     def test_receives_and_shows_reports(self):
         crash = ("crash", "nautilus crashed (SIGSEGV)", "#0 g_free (libglib-2.0.so.0)")

@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS report (
     machine TEXT NOT NULL,
     os TEXT, version_id TEXT, image_version TEXT, variant TEXT,
     kernel TEXT, cpu TEXT, memory_mib INTEGER, vendor TEXT, product TEXT,
-    raw BLOB NOT NULL
+    raw BLOB NOT NULL,
+    app TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS problem (
     id INTEGER PRIMARY KEY,
@@ -84,7 +85,8 @@ def validate(r):
             return None
         if not isinstance(x.get("title"), str) or not isinstance(x.get("detail"), str):
             return None
-    for k in ("os", "hardware"):
+    # app: a program outside SplashOS that reports by itself (name, version)
+    for k in ("os", "hardware", "app"):
         if not isinstance(r.get(k, {}), dict):
             return None
     return r
@@ -98,20 +100,24 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         self.db.executescript(SCHEMA)
+        # a database from before programs reported by themselves
+        if "app" not in [c[1] for c in self.db.execute("PRAGMA table_info(report)")]:
+            self.db.execute("ALTER TABLE report ADD COLUMN app TEXT NOT NULL DEFAULT ''")
         self.lock = threading.Lock()
         self.keep = keep_days * 86400
 
     def add(self, r, now=None):
         now = int(time.time() if now is None else now)
-        o, h = r.get("os", {}), r.get("hardware", {})
+        o, h, a = r.get("os", {}), r.get("hardware", {}), r.get("app", {})
         s = lambda d, k: str(d.get(k, ""))[:200]
         with self.lock, self.db:
             cur = self.db.execute(
                 "INSERT INTO report (received, machine, os, version_id, image_version, variant, kernel,"
-                " cpu, memory_mib, vendor, product, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " cpu, memory_mib, vendor, product, raw, app) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (now, r["machine"], s(o, "name"), s(o, "version_id"), s(o, "image_version"), s(o, "variant"),
                  str(r.get("kernel", ""))[:100], s(h, "cpu"), h["memory_mib"] if isinstance(h.get("memory_mib"), int) else 0,
-                 s(h, "vendor"), s(h, "product"), gzip.compress(json.dumps(r).encode())),
+                 s(h, "vendor"), s(h, "product"), gzip.compress(json.dumps(r).encode()),
+                 f"{s(a, 'name')} {s(a, 'version')}".strip()),
             )
             rid = cur.lastrowid
             self.db.executemany(
@@ -125,7 +131,7 @@ class Store:
         with self.lock:
             return self.db.execute(
                 "SELECT p.signature, p.kind, MAX(p.title), COUNT(*), COUNT(DISTINCT r.machine), MAX(r.received),"
-                " MAX(p.id), GROUP_CONCAT(DISTINCT NULLIF(r.image_version, ''))"
+                " MAX(p.id), GROUP_CONCAT(DISTINCT COALESCE(NULLIF(r.app, ''), NULLIF(r.image_version, '')))"
                 " FROM problem p JOIN report r ON r.id = p.report WHERE r.received >= ?"
                 " GROUP BY p.signature ORDER BY COUNT(DISTINCT r.machine) DESC, COUNT(*) DESC LIMIT 500",
                 (since,),
@@ -135,13 +141,13 @@ class Store:
         with self.lock:
             row = self.db.execute(
                 "SELECT p.kind, p.title, p.signature, p.detail, r.id, r.received, r.os, r.image_version, r.kernel,"
-                " r.cpu, r.memory_mib, r.vendor, r.product FROM problem p JOIN report r ON r.id = p.report WHERE p.id = ?",
+                " r.cpu, r.memory_mib, r.vendor, r.product, r.app FROM problem p JOIN report r ON r.id = p.report WHERE p.id = ?",
                 (pid,),
             ).fetchone()
             if not row:
                 return None, []
             others = self.db.execute(
-                "SELECT p.id, r.received, r.image_version, r.kernel, r.product FROM problem p JOIN report r ON r.id = p.report"
+                "SELECT p.id, r.received, COALESCE(NULLIF(r.app, ''), r.image_version), r.kernel, r.product FROM problem p JOIN report r ON r.id = p.report"
                 " WHERE p.signature = ? ORDER BY r.received DESC LIMIT 50",
                 (row[2],),
             ).fetchall()
@@ -294,7 +300,7 @@ def make_handler(store, limiter, password):
             )
             nav = '<nav><a href="/">all</a><a href="/?last=month">last 30 days</a><a href="/?last=week">last 7 days</a><a href="/?last=day">last day</a></nav>'
             body = nav + (
-                f"<table><tr><th>Kind</th><th>Problem</th><th class=n>Reports</th><th class=n>Computers</th><th>Images</th><th>Last seen (UTC)</th></tr>{rows}</table>"
+                f"<table><tr><th>Kind</th><th>Problem</th><th class=n>Reports</th><th class=n>Computers</th><th>Versions</th><th>Last seen (UTC)</th></tr>{rows}</table>"
                 if rows else '<p class="muted">No reports yet.</p>'
             )
             self.send(200, page("Problems", body), "text/html; charset=utf-8")
@@ -303,10 +309,10 @@ def make_handler(store, limiter, password):
             row, others = store.problem(pid)
             if not row:
                 return self.send(404, b"not found\n")
-            kind, title, _, detail, rid, received, osn, image, kernel, cpu, mem, vendor, product = row
+            kind, title, _, detail, rid, received, osn, image, kernel, cpu, mem, vendor, product, app = row
             e = html.escape
             facts = (
-                f"<p><span class='kind {kind}'>{kind}</span> {when(received)} UTC · {e(osn)} {e(image)} · kernel {e(kernel)}"
+                f"<p><span class='kind {kind}'>{kind}</span> {when(received)} UTC · {e(app) + " · " if app else ""}{e(osn)} {e(image)} · kernel {e(kernel)}"
                 f"<br><span class=muted>{e(vendor)} {e(product)} · {e(cpu)} · {mem} MiB · <a href='/report/{rid}'>whole report</a></span></p>"
             )
             seen = "".join(
@@ -314,7 +320,7 @@ def make_handler(store, limiter, password):
             )
             body = (
                 f"<h2>{e(title)}</h2>{facts}<pre>{e(detail)}</pre><h3>Occurrences</h3>"
-                f"<table><tr><th>When (UTC)</th><th>Image</th><th>Kernel</th><th>Computer</th></tr>{seen}</table>"
+                f"<table><tr><th>When (UTC)</th><th>Version</th><th>Kernel</th><th>Computer</th></tr>{seen}</table>"
             )
             self.send(200, page(title, body), "text/html; charset=utf-8")
 

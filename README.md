@@ -20,9 +20,10 @@ It also sends the OS version, IMAGE_VERSION, kernel, CPU, memory and the
 computer's vendor and model.
 
 **Redaction:** before anything leaves the computer, these are replaced with
-`<private>`, `<ip>`, `<mac>` or `<email>`: the computer name, account names
-and real names, network (Wi-Fi/VPN) names, IPv4/IPv6 and MAC addresses, and
-e-mail addresses. The computer is identified only by
+`<private>`, `<url>`, `<ip>`, `<mac>` or `<email>`: the computer name,
+account names and real names, network (Wi-Fi/VPN) names, the machine and
+boot ids, web and file addresses, IPv4/IPv6 and MAC addresses, and e-mail
+addresses. The computer is identified only by
 `systemd-id128 machine-id --app-specific=…`, which cannot be turned back
 into the machine id.
 
@@ -43,6 +44,35 @@ computer is offline (at most 20).
 enabled=yes
 url=https://diagnostics.splashos.com/report
 ```
+
+## Programs outside SplashOS
+
+`splash-report app` reports the crashes of one program that is packaged by
+itself, as Surf's AppImage is, on any Linux distribution. It needs no root,
+no systemd and nothing else of SplashOS (curl or wget sends the report).
+
+```sh
+splash-report app --name Surf --version 1.2 --ask ./surf -- ./surf "$@"
+```
+
+It starts the program, passes SIGTERM and SIGHUP on to it and ends with its
+exit code. When a crash (not a kill) ends the program, the user is shown the
+whole report and asked. **Nothing is sent without that**; there is no setting
+that sends by itself.
+
+- `--ask PROGRAM` is run as `PROGRAM --crash-report=FILE`: it shows FILE, a
+  text, and exits with 0 to send it. Without `--ask`, zenity asks; without
+  zenity nothing is sent.
+- `SPLASH_REPORT_FILE` tells the program where to write what it knows when
+  it crashes (a stack trace, in a signal handler). A line `reason: …` goes
+  into the title. If it writes nothing, `coredumpctl info` is used where
+  there is one.
+- The same redaction applies. The computer is only known by a random number
+  in `~/.local/state/splash-report/id`.
+- A report that cannot be sent waits there and goes when the program next
+  starts.
+- `SPLASH_REPORT=off` in the environment switches it off. On SplashOS with
+  reporting on it does nothing either: the system reports crashes there.
 
 ## Installing (packaging)
 

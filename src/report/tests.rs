@@ -63,6 +63,20 @@ fn redaction() {
     assert_eq!(r("0.0.0.0 and ::"), "0.0.0.0 and ::");
     assert_eq!(r("std::vec::Vec"), "std::vec::Vec");
     assert_eq!(r("ünïcode ÄÖ alexbox"), "ünïcode ÄÖ <private>");
+    assert_eq!(r("Command Line: surf https://a.example/x?q=secret&b=1 --new"), "Command Line: surf <url> --new");
+    assert_eq!(r("(http://localhost:80/a), 'file:///home/alex/é.pdf'."), "(<url>), '<url>'.");
+    assert_eq!(r("dst=https://a.example/?b=c"), "dst=<url>");
+    assert_eq!(r("no address: :// or x://"), "no address: :// or x://");
+}
+
+#[test]
+fn ids_and_names_of_the_session() {
+    let f = FakeSys::new();
+    f.file("/etc/machine-id", "0123456789abcdef0123456789abcdef\n");
+    f.file("/proc/sys/kernel/random/boot_id", "11112222-3333-4444-5555-666677778888\n");
+    f.set_env("USER", "robin").set_env("HOME", "/srv/people/rjansen/");
+    let text = "Boot ID: 11112222333344445555666677778888\nMachine ID: 0123456789abcdef0123456789abcdef\n/srv/people/rjansen by robin";
+    assert_eq!(redact(text, &private_words(&f)), "Boot ID: <private>\nMachine ID: <private>\n/srv/people/<private> by <private>");
 }
 
 #[test]
